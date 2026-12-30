@@ -1,5 +1,6 @@
 // The page itself: opening a file, the date filter, drawing, search and saving.
-import { readPdf, analyse, look, explain, pockets, ANSWERS, dayText, addDays } from './statement.js';
+import { readPdf } from './read.js';
+import { analyse, look, explain, pockets, ANSWERS, dayText, addDays } from './statement.js';
 import { sampleStatement } from './sample.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,24 +13,37 @@ const tr = (...cells) => el('tr', '', ...cells.map((c) => el('td', c[1] || '', c
 let model, view, isSample = true, q = '', kind = 'names', shown = 12, asked = 0;
 
 // ---- Opening a file
-const SAMPLE = 'You’re looking at a made-up sample. Open your own PalmPay statement (PDF) to see yours. It’s read on this device and never uploaded.';
+const SAMPLE = 'You’re looking at a made-up sample. Open your own bank statement (PDF) to see yours. It’s read on this device and never uploaded.';
 const say = (text, bad) => { $('status').textContent = text; $('status').className = bad ? 'bad' : ''; };
 const WHY = {
-  'locked': 'That PDF is locked with a password. Save a copy without the password, then open that.',
-  'not-pdf': 'That file isn’t a PDF this page can read. Download the statement from the PalmPay app again and try once more.',
-  'not-palmpay': 'That PDF doesn’t look like a PalmPay statement. This version reads PalmPay only.',
-  'empty': 'No transactions were found in that PDF. Pick a longer period in the PalmPay app and download it again.',
+  'locked': 'That PDF is locked. Type its password to open it. The password stays on this device too.',
+  'wrong-password': 'That password didn’t open it. Banks often use part of your account number, phone number or date of birth. Check the message the statement came with.',
+  'not-pdf': 'That file isn’t a PDF this page can read. Download the statement from your bank again and try once more.',
+  'scan': 'That PDF is a picture of a statement, so there’s no text in it to read. Download the statement from your bank’s app instead of scanning it.',
+  'empty': 'No transactions were found in that PDF. Pick a longer period in your bank’s app and download it again.',
 };
-async function open(file) {
+// What proves the figures: PalmPay prints totals, most banks print a balance on every line
+const PROOF = (m, bank) => m.printed ? 'Every balance follows from the one before, but the totals printed on it are different, so treat the figures as a guide.'
+  : m.proof === 'balance' ? 'Every balance on it checks out.' : m.proof === 'totals' ? `They add up to the totals ${bank || 'the bank'} printed.` : `They don’t add up to the totals ${bank || 'the bank'} printed, so some may be missing. Treat the figures as a guide.`;
+let locked = null, strange = null, copy = null;                                             // a file waiting for its password, and pages of a bank this app can't read yet
+async function open(file, password) {
   if (!file) return;
-  $('bar').hidden = false; $('bar').value = 0; say('Opening the PDF…');
+  forget(); $('bar').hidden = false; $('bar').value = 0; say('Opening the PDF…');
   try {
-    const raw = await readPdf(new Uint8Array(await file.arrayBuffer()), (n, all) => { $('bar').value = n / all; say(`Reading page ${n} of ${all}…`); });
+    const raw = await readPdf(new Uint8Array(await file.arrayBuffer()), { password, onPage: (n, all) => { $('bar').value = n / all; say(`Reading page ${n} of ${all}…`); } });
     use(analyse(raw), false);
-    say(`${count(model.lines, 'entry', 'entries')} read from ${count(raw.head.pages, 'page')}. ${model.ties ? 'They add up to the totals PalmPay printed.' : 'They don’t add up to the totals PalmPay printed, so some may be missing. Treat the figures as a guide.'}`, !model.ties);
-  } catch (e) { say(WHY[e?.code] || 'Something went wrong while reading that PDF. Nothing was sent anywhere. Please try again.', true); }
+    const { name } = model.bank;
+    say(`${count(model.lines, 'entry', 'entries')} read from ${count(raw.head.pages, 'page')}${model.bank.id !== 'palmpay' && name ? ` of your ${name} statement` : ''}. ${PROOF(model, name)}${model.others ? ' The file holds another account as well. Only the first is shown.' : ''}`, !model.proof || model.printed);
+  } catch (e) {
+    if (e?.code === 'locked' || e?.code === 'wrong-password') { locked = file; $('lock').hidden = false; }
+    if (e?.code === 'new-bank') { strange = e.pages; $('new-bank').hidden = $('clear').hidden = false; $('main').hidden = true; $('new-title').textContent = e.bank ? `${e.bank} isn’t here yet` : 'This bank isn’t here yet'; }
+    say(e?.code === 'new-bank' ? `This page can’t read ${e.bank ? `${e.bank}’s` : 'that bank’s'} layout well enough to be sure of the figures, so it isn’t showing any.` : WHY[e?.code] || 'Something went wrong while reading that PDF. Nothing was sent anywhere. Please try again.', true);
+    if (locked) $('pass').focus();
+  }
   $('bar').hidden = true; $('file').value = '';
 }
+function forget() { locked = strange = null; $('pass').value = ''; $('paper').replaceChildren(); for (const id of ['lock', 'new-bank', 'copy']) $(id).hidden = true; $('main').hidden = false; $('fake').textContent = 'Make a scrambled copy'; copy = null; }
+$('lock').onsubmit = (e) => { e.preventDefault(); if ($('pass').value) open(locked, $('pass').value); };
 function use(next, sampleData) {
   model = next; isSample = sampleData; q = ''; $('find').value = ''; $('clear').hidden = sampleData;
   for (const id of ['from', 'to']) { $(id).min = model.first; $(id).max = model.last; }
@@ -42,7 +56,7 @@ function use(next, sampleData) {
   dates(model.first, model.last);
 }
 $('file').onchange = (e) => open(e.target.files[0]);
-$('clear').onclick = () => { use(analyse(sampleStatement()), true); say('Your statement is cleared. ' + SAMPLE); };
+$('clear').onclick = () => { forget(); use(analyse(sampleStatement()), true); say('Your statement is cleared. ' + SAMPLE); };
 let inside = 0;
 const hasFile = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 addEventListener('dragenter', (e) => { if (hasFile(e)) { inside++; document.body.classList.add('drop'); } });
@@ -72,12 +86,14 @@ function draw() {
     ['Paid out a day', N(v.perDay), `Over ${count(v.days, 'day')}`],
     ['Payments', v.payments.toLocaleString('en-NG'), `To ${count(v.paidTo.length, 'name')}`],
     ['Airtime and data', N(v.airtime), v.paidOut ? `${Math.round(v.airtime / v.paidOut * 100)}% of what was paid out` : 'Nothing paid out'],
-    [`Left on ${dayText(v.to)}`, N(v.left), model.open > 0 ? 'At least this much, by our sums' : 'Our estimate, savings included'],
+    [`Left on ${dayText(v.to)}`, N(v.left), model.balances ? `The balance your bank printed${model.saves ? ', without savings' : ''}` : model.open > 0 ? 'At least this much, by our sums' : 'Our estimate, savings included'],
   ].map(([a, b, c]) => el('div', '', el('dt', '', a), el('dd', 'num', b), el('dd', '', c))));
   $('notes').replaceChildren(...explain(model, v).map((n) => el('article', '', el('h3', '', n.title), el('p', '', n.text))));
   rank($('paid-to'), v.paidTo, v.paidOut, 'payment', 'var(--ink)');
   rank($('paid-by'), v.paidBy, v.moneyIn, 'transfer', 'var(--green)');
-  const p = pockets(v), top = Math.max(1, ...p.map((x) => x.amount));
+  const p = pockets(model, v), top = Math.max(1, ...p.map((x) => x.amount)), palmpay = model.bank.id === 'palmpay';
+  for (const e of document.querySelectorAll('[data-for]')) e.hidden = (e.dataset.for === 'palmpay') !== palmpay;
+  $('counted').hidden = !palmpay && p.length < 2;
   $('pockets').replaceChildren(...p.map((x) => barRow(x.name, x.amount, x.text, x.amount / top, x.real ? 'var(--ink)' : 'var(--line)')));
   const flags = v.flags.filter((f) => f.kind !== 'oneoff').sort((a, b) => b.amount - a.amount), ones = v.flags.filter((f) => f.kind === 'oneoff').sort((a, b) => b.amount - a.amount);
   $('checks').replaceChildren(...(flags.length ? flags.slice(0, 10).map((f) => el('li', '', el('h3', '', f.title), el('p', '', f.text), el('p', 'small soft', dayText(f.date)))) : [el('li', '', 'Nothing odd turned up in these dates.')]));
@@ -150,9 +166,27 @@ for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => { ki
 $('csv').onclick = () => {
   const safe = (s) => `"${String(s).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`;
   const data = '\ufeff' + [['Date', 'Time', 'Name', 'Money in', 'Paid out'].join(','), ...matching().map((e) => [e.date, e.time, safe(e.name), e.way === 'in' ? e.amount : '', e.way === 'out' ? e.amount : ''].join(','))].join('\r\n');
-  const link = el('a'); link.href = URL.createObjectURL(new Blob([data], { type: 'text/csv;charset=utf-8' })); link.download = `statement ${view.from} to ${view.to}.csv`;
-  document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  save(new Blob([data], { type: 'text/csv;charset=utf-8' }), `statement ${view.from} to ${view.to}.csv`);
 };
+
+// Puts a file in the person's own downloads
+function save(blob, name) {
+  const link = el('a'); link.href = URL.createObjectURL(blob); link.download = name;
+  document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+// ---- A bank this app can't read yet: a copy with the same layout and nothing real in it
+$('fake').onclick = async () => {
+  const { scramble, toPdf } = await import('./scramble.js');
+  if (!strange) return;
+  const pages = scramble(strange); copy = toPdf(pages);
+  $('paper').replaceChildren(...pages.map((p, n) => {
+    const s = svg('svg', { viewBox: `0 0 ${p.width} ${p.height}`, role: 'img', 'aria-label': `Scrambled page ${n + 1} of ${pages.length}` });
+    s.append(...p.items.map((i) => svg('text', { x: i.x0, y: i.y, 'font-size': i.h, textLength: Math.max(1, i.x1 - i.x0), lengthAdjust: 'spacingAndGlyphs' }, i.s))); return s;
+  }));
+  $('copy').hidden = false; $('fake').textContent = 'Scramble it again';
+};
+$('save-copy').onclick = () => { if (copy) save(new Blob([copy], { type: 'application/pdf' }), 'scrambled statement.pdf'); };
 
 // ---- Quick answers, worked out here
 function answer() {

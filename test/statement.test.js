@@ -10,8 +10,8 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} should be ${b}`);
 
 test('every line of the sample is counted, and the parts add up to the printed total', () => {
   const raw = sampleStatement(), model = analyse(raw), all = look(model, model.first, model.last);
-  assert.equal(model.ties, true);
-  near(pockets(all).reduce((t, p) => t + p.amount, 0), raw.head.totalOut);
+  assert.equal(model.proof, 'totals');
+  near(pockets(model, all).reduce((t, p) => t + p.amount, 0), raw.head.totalOut);
   near(all.moneyIn - all.paidOut - 80, all.left);           // 80 is the charge for opening savings early
 });
 

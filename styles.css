@@ -55,3 +55,6 @@ body.drop::after{content:"Drop the PDF to open it";position:fixed;inset:12px;dis
 #rows td:first-child{white-space:nowrap}#rows.names td:first-child{white-space:normal}
 
 .check{background:var(--mist)}#checks{list-style:none;margin:18px 0 0;padding:0}#checks li{padding:14px 0;border-top:1px solid var(--line);max-width:76ch}#checks p{margin-top:4px}
+
+#lock{flex-basis:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:end}#lock label{display:grid;gap:4px;font-size:14px;font-weight:500;flex:0 1 280px}
+#new-bank p{max-width:70ch}#copy{margin-top:28px}#paper{display:grid;gap:16px;max-width:760px}#paper svg{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line)}#paper text{fill:#0b0b10;font-family:Helvetica,Arial,sans-serif}
