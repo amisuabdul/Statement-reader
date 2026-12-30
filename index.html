@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statement reader</title>
+<meta name="description" content="Open your PalmPay statement and see where the money went. It is read on your device and never uploaded.">
+<meta property="og:title" content="Statement reader">
+<meta property="og:description" content="Open your PalmPay statement and see where the money went. It is read on your device and never uploaded.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#00a862">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top band"><div class="in">
+  <p class="name">Statement reader</p>
+  <button class="btn" id="clear" type="button" hidden>Clear it</button>
+  <input class="sr" id="file" type="file" accept="application/pdf,.pdf"><label class="btn main" for="file">Open a statement</label>
+  <p id="status" role="status">You’re looking at a made-up sample. Open your own PalmPay statement (PDF) to see yours. It’s read on this device and never uploaded.</p>
+  <progress id="bar" max="1" value="0" aria-label="Reading the statement" hidden></progress>
+</div></header>
+
+<main>
+<section class="hero band" id="overview"><div class="in">
+  <div><h1 id="finding">Your statement, explained</h1>
+  <p class="when" id="when"></p></div>
+  <div><div class="dates">
+    <label for="from">From<input class="field" type="date" id="from"></label>
+    <label for="to">To<input class="field" type="date" id="to"></label>
+  </div>
+  <div class="chips" id="quick" role="group" aria-label="Quick dates"></div></div>
+</div></section>
+
+<section class="figure band" aria-labelledby="chart-name"><div class="in">
+  <h2 id="chart-name">By month</h2>
+  <p class="key soft" style="margin-top:8px"><span><i style="background:var(--green)"></i>Money in</span><span><i style="background:var(--ink)"></i>Paid out</span></p>
+  <div id="chart"></div>
+  <details><summary>Figures behind the chart</summary><div class="scroll"><table><thead><tr><th>Dates</th><th class="r">Money in</th><th class="r">Paid out</th><th class="r">Left at the end</th></tr></thead><tbody id="chart-rows"></tbody></table></div></details>
+  <dl class="figs" id="figs"></dl>
+</div></section>
+
+<section class="band" id="explained"><div class="in">
+  <h2>In plain words</h2>
+  <div id="notes"></div>
+</div></section>
+
+<section class="quick band" id="answers"><div class="in">
+  <h2>Quick answers</h2>
+  <p class="soft" style="margin:8px 0 16px">Worked out on this page, for the dates you picked.</p>
+  <div class="chips" id="ideas" role="group" aria-label="Questions"></div>
+  <div id="answer" aria-live="polite"></div>
+</div></section>
+
+<section class="band"><div class="in two">
+  <div><h2>Who got the money</h2><div class="rank" id="paid-to"></div></div>
+  <div><h2>Who paid in</h2><div class="rank" id="paid-by"></div></div>
+</div></section>
+
+<section class="band" id="lookup" style="padding-top:0"><div class="in">
+  <h2>Look up a payment, person or shop</h2>
+  <div class="tools">
+    <input class="field" type="search" id="find" autocomplete="off" placeholder="Search a name, or “airtime”" aria-label="Search a name">
+    <div class="chips" role="group" aria-label="Show"><button class="chip" type="button" data-view="names" aria-pressed="true">Totals by name</button><button class="chip" type="button" data-view="entries" aria-pressed="false">Every transaction</button></div>
+    <select class="field" id="order" aria-label="Sort by"></select>
+  </div>
+  <p id="found"></p>
+  <table id="rows"><thead id="rows-head"></thead><tbody id="rows-body"></tbody></table>
+  <div class="chips" style="margin-top:14px"><button class="btn" type="button" id="more">Show more</button><button class="btn" type="button" id="csv">Save as CSV</button></div>
+</div></section>
+
+<section class="check band" id="worth-checking"><div class="in two">
+  <div><h2>Worth checking</h2><ul id="checks"></ul></div>
+  <div id="oneoffs"><h2>Big one-off payments</h2><p style="margin-top:8px">₦10,000 or more, to someone paid only once or twice. The statement doesn’t say what they were for.</p>
+    <table style="margin-top:10px"><thead><tr><th>Date</th><th>Paid to</th><th class="r">Amount</th></tr></thead><tbody id="oneoff-rows"></tbody></table></div>
+</div></section>
+
+<section class="band"><div class="in two">
+  <div><h2>What PalmPay counts as money out</h2><p style="margin-top:8px">Its “Total Money Out” adds moves into the account’s own savings to real payments. Here are the two apart.</p><div class="rank" id="pockets"></div></div>
+  <div id="privacy"><h2>Where your statement goes</h2>
+    <h3 style="margin-top:20px">Nowhere</h3><p>This page opens your PDF on your device and does every sum there. Nothing from it is uploaded or sent to anyone, and no AI reads it.</p>
+    <h3 style="margin-top:16px">After you close the tab</h3><p>It’s gone. This page saves nothing, so you open the file again next time.</p></div>
+</div></section>
+</main>
+<footer class="band small soft" style="padding-top:0"><p class="in">Reads PalmPay PDF statements. Not made by or connected to PalmPay. The balance is worked out from the entries, because the statement doesn’t print one, so check anything important in the PalmPay app.</p></footer>
+<noscript><p class="band">This page needs JavaScript, because it reads the statement on your device.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

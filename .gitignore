@@ -1,0 +1,10 @@
+# Real statements must never be committed
+*.pdf
+*.PDF
+*.csv
+*.xls
+*.xlsx
+
+node_modules/
+.vercel/
+.DS_Store
