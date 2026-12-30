@@ -1,5 +1,6 @@
-// Reads a PalmPay statement and works everything out in this browser tab.
+// Works everything out from a statement's lines, in this browser tab.
 // Nothing here sends, saves or logs anything.
+import { rulesFor } from './read.js';
 
 const DAY = 86400000;
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -7,76 +8,7 @@ const sum = (rows, f) => r2(rows.reduce((t, r) => t + f(r), 0));
 export const addDays = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
 export const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY) + 1;
 
-// ---------------------------------------------------------------- 1. PDF to rows
-
-// PalmPay's page is 595pt wide. Columns, as a share of that width:
-const COL = { detail: 0.2, moneyIn: 0.41, moneyOut: 0.61, id: 0.79 };
-const WHEN = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2}) ([AP]M)$/;
-const AMOUNT = /^[+-]?[\d,]+\.\d{2}$/;
-const money = (s) => Number(String(s).replace(/[₦,\s+]/g, ''));
-
-export async function readPdf(bytes, onPage) {
-  const pdfjs = await import('./vendor/pdf.min.js');
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.js', import.meta.url).href;
-  const task = pdfjs.getDocument({ verbosity: 0, data: bytes, isEvalSupported: false, disableFontFace: true, useSystemFonts: false });
-  let doc;
-  try { doc = await task.promise; } catch (e) {
-    throw { code: e?.name === 'PasswordException' ? 'locked' : 'not-pdf' };
-  }
-  try {
-    const pages = doc.numPages, found = new Array(pages);
-    let head = null, next = 1, done = 0;
-    const readOne = async () => {
-      while (next <= pages) {
-        const n = next++;
-        const page = await doc.getPage(n), view = page.getViewport({ scale: 1 });
-        const items = (await page.getTextContent()).items.filter((i) => i.str && i.str.trim())
-          .map((i) => ({ x: i.transform[4] / view.width, y: view.height - i.transform[5], s: i.str.trim() }));
-        if (n === 1) {
-          head = readHead(items);
-          if (!head) throw { code: 'not-palmpay' };
-        }
-        found[n - 1] = readRows(items, n);
-        page.cleanup();
-        onPage?.(++done, pages);
-      }
-    };
-    await readOne();
-    const rows = found.flat();
-    if (!rows.length) throw { code: 'empty' };
-    return { head: { ...head, pages }, rows: rows.reverse() };   // the statement is newest first
-  } finally { task.destroy(); }
-}
-
-function readHead(items) {
-  const beside = (label) => {
-    const at = items.find((i) => i.s === label);
-    if (!at) return '';
-    return items.filter((i) => i !== at && i.x > at.x && i.x < (at.x < 0.5 ? 0.55 : 1) && Math.abs(i.y - at.y) < 7)
-      .sort((a, b) => a.y - b.y || a.x - b.x).map((i) => i.s).join(' ');
-  };
-  const totalIn = beside('Total Money In'), totalOut = beside('Total Money Out');
-  if (!totalIn || !totalOut || !items.some((i) => i.s === 'Transaction ID')) return null;
-  return { holder: beside('Name'), totalIn: money(totalIn), totalOut: money(totalOut) };
-}
-
-function readRows(items, page) {
-  const out = [];
-  for (const a of items) {
-    const m = a.x < 0.1 && a.s.match(WHEN);
-    if (!m) continue;
-    const near = items.filter((i) => Math.abs(i.y - a.y) < 12.4);
-    const text = (from, to) => near.filter((i) => i.x >= from && i.x < to).sort((p, q) => p.y - q.y || p.x - q.x).map((i) => i.s).join(' ');
-    const cell = near.find((i) => i.x >= COL.moneyIn && i.x < COL.id && AMOUNT.test(i.s));
-    let amt = cell ? money(cell.s) : 0;
-    if (cell && amt > 0 && !/^[+-]/.test(cell.s) && cell.x >= COL.moneyOut) amt = -amt;
-    const hour = (Number(m[4]) % 12) + (m[7] === 'PM' ? 12 : 0);
-    out.push({ date: `${m[3]}-${m[1]}-${m[2]}`, time: `${String(hour).padStart(2, '0')}:${m[5]}:${m[6]}`, detail: text(COL.detail, COL.moneyIn), amt, page });
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------- 2. Names
+// ---------------------------------------------------------------- 1. Names
 
 const TRADE = /\b(LTD|LIMITED|PLC|COMPANY|VENTURES?|ENTERPRISES?|STORES?|SHOP|MART|SUPERMARKET|PHARMACY|HOSPITAL|CLINIC|SCHOOL|COLLEGE|UNIVERSITY|FOODS?|BAKERY|CAKES|RESTAURANT|KITCHEN|YUMS|HOTEL|TELECOMS?|OIL|GAS|FILLING|MOTORS|RIDE|TRANSPORT|LOGISTICS|SERVICES?|GLOBAL|HUB|TECHNOLOG(Y|IES)|FASHION|BOUTIQUE|SALON|BEAUTY|GLAMOURS|APPLIANCES|FOUNDATION|ASSOCIAT?I?TION|CHURCH|MOSQUE|CHECKOUT|PAYSTACK|FLUTTERWAVE|MONNIFY|SQUAD|CARDTONIC|CONCEPT|AGRICULTUR\w*|PRINT\w*|POS)\b/;
 const SMALL = new Set(['and', 'of', 'the', 'for']);
@@ -101,34 +33,15 @@ function mergeNames(counts) {
   return to;
 }
 
-// ---------------------------------------------------------------- 3. Sorting each line
+// ---------------------------------------------------------------- 2. Sorting each line
 
-const partyOf = (detail) => {
-  const m = detail.match(/^(Send to|Received from)\s+(.*)$/i);
-  return m ? m[2].replace(/^POS Transfer\s*-?\s*/i, '').replace(/\s+/g, ' ').trim() : '';
-};
-function kindOf(detail) {
-  if (/^(Send to|Received from)\b/i.test(detail)) return 'real';
-  if (/Interest\b|^CashBox .*(Reward|Bonus)/i.test(detail)) return 'earned';
-  if (/^CashBox\b/i.test(detail)) return 'sweep';
-  if (/^Spend ?& ?Save\b/i.test(detail)) return 'spendsave';
-  if (/\bSavings?\b|^Mutual Funds?\b|^Fund\b/i.test(detail)) return 'lock';
-  return 'real';
-}
-function labelOf(detail, way) {
-  if (/airtime/i.test(detail)) return ['Airtime top-up', 'airtime'];
-  if (/\bdata\b/i.test(detail)) return ['Data bundle', 'airtime'];
-  if (/levy|stamp duty|charge|\bfee\b|\bvat\b/i.test(detail)) return ['Levies and charges', 'bills'];
-  if (way === 'in' && /interbank/i.test(detail)) return ['Bank transfer, sender not named', 'unnamed'];
-  return [detail.replace(/\s+/g, ' ') || 'Not named', 'bills'];
-}
-
-export function analyse({ head, rows }) {
+export function analyse({ bank = { id: 'palmpay', name: 'PalmPay' }, head, rows, proof, timed = true, printed = null, others = 0 }) {
+  const { partyOf, kindOf, labelOf } = rulesFor(bank.id), palmpay = bank.id === 'palmpay', balances = rows.some((r) => r.bal != null), wayOf = (r) => (r.amt > 0 ? 'in' : 'out');
   const counts = new Map();
-  for (const r of rows) { const p = partyOf(r.detail); if (p) counts.set(p, (counts.get(p) || 0) + 1); }
+  for (const r of rows) { const p = partyOf(r, wayOf(r)); if (p) counts.set(p, (counts.get(p) || 0) + 1); }
   const names = mergeNames(counts), holder = tokens(head.holder || '');
   const list = rows.map((r, i) => {
-    const kind = kindOf(r.detail), way = r.amt > 0 ? 'in' : 'out', raw = partyOf(r.detail);
+    const kind = kindOf(r), way = wayOf(r), raw = partyOf(r, way);
     const at = Date.parse(`${r.date}T${r.time}Z`);
     let name = '', group = '';
     if (kind === 'real') {
@@ -137,14 +50,21 @@ export function analyse({ head, rows }) {
         const t = tokens(raw);
         group = holder.length > 1 && t.length > 1 && t.every((w) => holder.includes(w)) ? 'own' : TRADE.test(raw.toUpperCase()) ? 'shop' : 'person';
         if (group === 'own') name = 'Own account elsewhere';
-      } else [name, group] = labelOf(r.detail, way);
+      } else [name, group] = labelOf(r, way);
     }
     return { ...r, i, at, kind, way, name, group, back: false };
   });
 
-  // Payments that look sent twice or more: same name, same amount, within ten minutes
+  // A payment and the line that reversed it cancel out
+  if (!palmpay) for (const r of list) {
+    if (r.amt <= 0 || r.kind !== 'real' || !/\brevers|\brvsl\b|\brefund|\breturned\b/i.test(r.detail)) continue;
+    const paid = list.slice(0, r.i).findLast((p) => p.kind === 'real' && !p.back && p.amt === -r.amt && r.at - p.at <= 10 * DAY);
+    if (paid) paid.back = r.back = true;
+  }
+
+  // Payments that look sent twice or more: same name, same amount, within ten minutes (or on one day, if the bank prints no times)
   const sets = [];
-  const pays = list.filter((r) => r.kind === 'real' && r.amt < 0 && (r.group === 'person' || r.group === 'shop'));
+  const pays = list.filter((r) => r.kind === 'real' && r.amt < 0 && !r.back && (r.group === 'person' || r.group === 'shop'));
   pays.forEach((p, k) => {
     const last = sets.find((s) => s.at(-1).name === p.name && s.at(-1).amt === p.amt && p.at - s.at(-1).at <= 600000 && p.at >= s.at(-1).at);
     if (last) last.push(p); else sets.push([p]);
@@ -159,13 +79,14 @@ export function analyse({ head, rows }) {
     return false;
   };
 
-  // Walk the balance. The statement prints none, so start at zero and raise the start only when nothing else explains a dip.
+  // Use the balance the bank printed. If it printed none, start at zero and raise the start only when nothing else explains a dip.
   let open = 0, now = 0, calm = 0;
   const lift = [];
-  for (const r of list) {
+  if (balances) for (const r of list) r.free = now = r.bal ?? r2(now + r.amt);
+  else for (const r of list) {
     if (r.kind === 'sweep') { r.free = now; continue; }                       // CashBox money is still spendable
-    const set = (inSet.get(r) || []).filter((p) => Math.abs(p.at - r.at) <= 180000);
-    if (set.length > 1) {
+    const set = palmpay && (inSet.get(r) || []).filter((p) => Math.abs(p.at - r.at) <= 180000);
+    if (set && set.length > 1) {
       const proof = set.some(savedAfter) && !savedAfter(r) && now + r.amt >= -0.2 * r.amt;   // the others triggered Spend & Save, this one didn't
       const short = calm >= 30 && now + r.amt < -0.005;                                      // there wasn't enough money for it
       if ((proof || short) && set.filter((p) => !p.back).length > 1) r.back = true;
@@ -193,7 +114,7 @@ export function analyse({ head, rows }) {
     r.held = r2(ss + held.reduce((t, h) => t + h.amt, 0));
   }
 
-  const entries = list.filter((r) => r.kind === 'real' && !r.back && r.amt).map((r, id) => ({ id, date: r.date, time: r.time.slice(0, 5), at: r.at, name: r.name, group: r.group, way: r.way, amount: r2(Math.abs(r.amt)), page: r.page }));
+  const entries = list.filter((r) => r.kind === 'real' && !r.back && r.amt).map((r, id) => ({ id, date: r.date, time: r.timed === false ? '' : r.time.slice(0, 5), at: r.at, name: r.name, group: r.group, way: r.way, amount: r2(Math.abs(r.amt)), page: r.page }));
   const first = list[0].date, last = list.reduce((m, r) => (r.date > m ? r.date : m), first);
   const perDay = new Map();
   for (let d = first; d <= last; d = addDays(d, 1)) perDay.set(d, { date: d, ssIn: 0, ssOut: 0, sweep: 0, locked: 0, refunded: 0, free: null, left: null });
@@ -203,7 +124,7 @@ export function analyse({ head, rows }) {
     if (r.kind === 'spendsave') { if (r.amt < 0) d.ssIn = r2(d.ssIn - r.amt); else d.ssOut = r2(d.ssOut + r.amt); }
     if (r.kind === 'sweep' && r.amt < 0) d.sweep = r2(d.sweep - r.amt);
     if (r.kind === 'lock' && r.amt < 0) d.locked = r2(d.locked - r.amt);
-    if (r.back) d.refunded = r2(d.refunded - r.amt);
+    if (r.back && r.amt < 0) d.refunded = r2(d.refunded - r.amt);
     d.free = r.free; d.left = r2(r.free + r.held);
   }
   const days = [...perDay.values()];
@@ -224,26 +145,26 @@ export function analyse({ head, rows }) {
 
   const times = new Map();
   for (const e of entries) if (e.way === 'out') times.set(e.name, (times.get(e.name) || 0) + 1);
-  const model = { head, first, last, entries, days, stay, times, open, lines: list.length,
-    ties: Math.abs(sum(rows.filter((r) => r.amt > 0), (r) => r.amt) - head.totalIn) < 0.01 && Math.abs(-sum(rows.filter((r) => r.amt < 0), (r) => r.amt) - head.totalOut) < 0.01 };
-  model.flags = flagsOf(list, repeats, entries, times);
+  const ties = Math.abs(sum(rows.filter((r) => r.amt > 0), (r) => r.amt) - head.totalIn) < 0.01 && Math.abs(-sum(rows.filter((r) => r.amt < 0), (r) => r.amt) - head.totalOut) < 0.01;
+  const model = { bank, head, first, last, entries, days, stay, times, open, balances, timed, printed, others, lines: list.length, proof: proof || (ties ? 'totals' : null), saves: list.some((r) => r.kind !== 'real') };
+  model.flags = flagsOf(list, repeats, entries, times, timed);
   return model;
 }
 
-// ---------------------------------------------------------------- 4. Things worth checking
+// ---------------------------------------------------------------- 3. Things worth checking
 
 const naira = (v) => (v < 0 ? '−₦' : '₦') + Math.round(Math.abs(v)).toLocaleString('en-NG');
 const span = (ms) => { const s = Math.round(ms / 1000); return s < 100 ? `${s} seconds` : s < 5400 ? `${Math.round(s / 60)} minutes` : `${Math.round(s / 3600)} hours`; };
 const COUNT = ['no', 'once', 'twice', 'three times', 'four times', 'five times', 'six times'];
 const many = (n) => COUNT[n] || `${n} times`;
 
-function flagsOf(list, repeats, entries, times) {
+function flagsOf(list, repeats, entries, times, timed) {
   const out = [];
   for (const s of repeats) {
-    const back = s.filter((p) => p.back).length, amt = -s[0].amt, took = span(s.at(-1).at - s[0].at);
-    if (back) out.push({ kind: 'refund', date: s[0].date, amount: back * amt, title: `${naira(amt)} to ${s[0].name}, sent ${many(s.length)} in ${took}`, names: [s[0].name],
+    const back = s.filter((p) => p.back).length, amt = -s[0].amt, took = timed ? `in ${span(s.at(-1).at - s[0].at)}` : 'on one day';
+    if (back) out.push({ kind: 'refund', date: s[0].date, amount: back * amt, title: `${naira(amt)} to ${s[0].name}, sent ${many(s.length)} ${took}`, names: [s[0].name],
       text: `${s.length - back === 1 ? 'Only one seems' : `Only ${s.length - back} seem`} to have gone through. ${back === 1 ? 'The other looks' : 'The others look'} refunded, though the statement shows no refund, so ${back === 1 ? 'it is' : 'they are'} left out of the totals here.` });
-    else if (amt >= 500) out.push({ kind: 'twice', date: s[0].date, amount: amt, title: `${naira(amt)} to ${s[0].name}, paid ${many(s.length)} in ${took}`, names: [s[0].name], text: `${s.length === 2 ? 'Both' : 'All of them'} went through. Check that each one was meant.` });
+    else if (amt >= 500) out.push({ kind: 'twice', date: s[0].date, amount: amt, title: `${naira(amt)} to ${s[0].name}, paid ${many(s.length)} ${took}`, names: [s[0].name], text: `${s.length === 2 ? 'Both' : 'All of them'} went through. Check that each one was meant.` });
   }
   const big = entries.filter((e) => e.amount >= 10000 && (e.group === 'person' || e.group === 'shop')), used = new Set();
   big.forEach((a, k) => {
@@ -252,7 +173,7 @@ function flagsOf(list, repeats, entries, times) {
       if (used.has(a) || used.has(b) || a.name !== b.name || a.way === b.way || Math.min(a.amount, b.amount) / Math.max(a.amount, b.amount) < 0.8) continue;
       used.add(a); used.add(b);
       out.push({ kind: 'round', date: a.date, amount: Math.min(a.amount, b.amount), names: [a.name], title: a.way === 'in' ? `${naira(a.amount)} came from ${a.name}, and ${naira(b.amount)} went back` : `${naira(a.amount)} went to ${a.name}, and ${naira(b.amount)} came back`,
-        text: `It turned round in ${span(b.at - a.at)}. It makes both money in and paid out look bigger for these dates.` });
+        text: `It turned round ${timed ? `in ${span(b.at - a.at)}` : a.date === b.date ? 'on the same day' : 'by the next day'}. It makes both money in and paid out look bigger for these dates.` });
     }
   });
   for (const r of list) if (r.kind === 'lock' && r.cost > 0.5) out.push({ kind: 'early', date: r.date, amount: r.cost, names: [], title: `${r.detail.match(/Fixed|Target/i)?.[0] || ''} savings opened early`.trim(), text: `${naira(r.put)} went in and ${naira(r.put - r.cost)} came back, so it cost ${naira(r.cost)}.` });
@@ -260,7 +181,7 @@ function flagsOf(list, repeats, entries, times) {
   return out;
 }
 
-// ---------------------------------------------------------------- 5. One set of dates
+// ---------------------------------------------------------------- 4. One set of dates
 
 export function look(model, from, to) {
   const inside = (d) => d.date >= from && d.date <= to;
@@ -319,28 +240,30 @@ export function explain(model, v) {
     }
   }
   const printed = r2(v.paidOut + v.sweep + v.ssIn + v.locked + v.refunded), top = v.paidTo[0];
-  if (printed > v.paidOut * 1.1) put('PalmPay’s own total looks bigger', `It counts ${naira(printed)} as money out for these dates. ${naira(printed - v.paidOut)} of that only moved into the account’s own savings${v.refunded ? ' or was refunded' : ''}.`);
+  const aside = r2(printed - v.paidOut);
+  if (model.bank.id !== 'palmpay') { if (aside > 0) put('Not counted as spending', `${naira(aside)} on the statement ${v.sweep ? 'only moved into the account’s own savings' : ''}${v.sweep && v.refunded ? ' or ' : ''}${v.refunded ? 'was paid and then reversed' : ''}, so it isn’t counted as paid out.`); }
+  else if (printed > v.paidOut * 1.1) put('PalmPay’s own total looks bigger', `It counts ${naira(printed)} as money out for these dates. ${naira(printed - v.paidOut)} of that only moved into the account’s own savings${v.refunded ? ' or was refunded' : ''}.`);
   if (top) {
     const five = v.paidTo.slice(0, 5).reduce((t, r) => t + r.amount, 0);
     put('Where most of it went', `${top.name} got the most: ${naira(top.amount)} over ${plural(top.times, 'payment')}.${v.paidTo.length > 7 ? ` The top five took ${pct(five / v.paidOut)}, and the rest is spread over ${plural(v.paidTo.length - 5, 'other name')}.` : ''}`);
   }
   if (v.airtimeTimes && top?.name !== 'Airtime and data') put('Airtime and data', `${naira(v.airtime)} over ${plural(v.airtimeTimes, 'top-up')}, which is ${pct(v.airtime / v.paidOut)} of everything paid out.`);
   if (v.ssIn > 0) put(v.ssOut >= 0.9 * v.ssIn ? 'Spend & Save isn’t building up' : 'Spend & Save', `${naira(v.ssIn)} went in and ${naira(v.ssOut)} came back out.`);
-  if (v.half !== null && v.deposits > 2) put('How long money stays', `Half of what came in was spent within ${v.half < 1 ? 'an hour' : v.half < 48 ? plural(Math.round(v.half), 'hour') : plural(Math.round(v.half / 24), 'day')}.${v.low > 0.2 && v.days > 6 ? ` On ${pct(v.low)} of days, under ₦1,000 was left to spend at midnight.` : ''}`);
-  if (v.unnamed > 0) put('Deposits with no name', `${naira(v.unnamed)} came in marked only “Interbank transfer”, so the statement doesn’t say who sent it. That is ${pct(v.unnamed / v.moneyIn)} of money in.`);
+  if (v.half !== null && v.deposits > 2) put('How long money stays', `Half of what came in was spent ${!model.timed && v.half < 24 ? 'on the day it came' : `within ${v.half < 1 ? 'an hour' : v.half < 48 && model.timed ? plural(Math.round(v.half), 'hour') : plural(Math.round(v.half / 24), 'day')}`}.${v.low > 0.2 && v.days > 6 ? ` On ${pct(v.low)} of days, under ₦1,000 was left to spend at midnight.` : ''}`);
+  if (v.unnamed > 0) put('Deposits with no name', `${naira(v.unnamed)} came in ${model.bank.id === 'palmpay' ? 'marked only “Interbank transfer”, so the statement doesn’t say who sent it' : 'with no sender’s name on the statement'}. That is ${pct(v.unnamed / v.moneyIn)} of money in.`);
   return out;
 }
 
-// What makes up PalmPay's own "money out" for these dates
-export const pockets = (v) => [
+// What makes up the statement's own "money out" for these dates
+export const pockets = (model, v) => [
   { name: 'Paid out', amount: v.paidOut, text: 'Went to other people, shops, airtime and charges', real: true },
-  { name: 'CashBox auto-saves', amount: v.sweep, text: 'Deposits swept into CashBox, then spent from there' },
+  { name: model.bank.id === 'palmpay' ? 'CashBox auto-saves' : 'Moves to own savings', amount: v.sweep, text: model.bank.id === 'palmpay' ? 'Deposits swept into CashBox, then spent from there' : 'Put aside in the same account holder’s savings' },
   { name: 'Spend & Save', amount: v.ssIn, text: 'A slice of each payment, set aside' },
   { name: 'Fixed, target and fund savings', amount: v.locked, text: 'Locked for a while, then paid back' },
-  { name: 'Refunded transfers', amount: v.refunded, text: 'Failed payments the statement still counts' },
+  { name: model.bank.id === 'palmpay' ? 'Refunded transfers' : 'Reversed payments', amount: v.refunded, text: model.bank.id === 'palmpay' ? 'Failed payments the statement still counts' : 'Paid, then sent back by the bank' },
 ].filter((p) => p.amount > 0);
 
-// ---------------------------------------------------------------- 6. Quick answers
+// ---------------------------------------------------------------- 5. Quick answers
 
 const when = (from, to) => from === to ? dayText(from) : `${dayText(from)} to ${dayText(to)}`;
 const share = (a, b) => b ? pct(a / b) : '0%';
@@ -381,7 +304,7 @@ export const ANSWERS = [
     for (const e of paid) { const d = days[of(e.date)]; d.total += e.amount; d.n++; }
     const rows = [1, 2, 3, 4, 5, 6, 0].map((i) => days[i]).filter((d) => d.days).map((d) => ({ name: d.name, amount: d.total / d.days, note: `${plural(d.n, 'payment')} over ${plural(d.days, 'day')}` })), top = [...rows].sort((a, b) => b.amount - a.amount)[0];
     const parts = PARTS.map(([name, a, b]) => [name, paid.filter((e) => { const h = Number(e.time.slice(0, 2)), t = h < 5 ? h + 24 : h; return t >= a && t < b; }).length]).sort((a, b) => b[1] - a[1])[0];
-    return { text: `${top.name} cost the most, about ${naira(top.amount)} each. More payments are made ${parts[0]} than at any other time: ${share(parts[1], paid.length)} of them.`, rows };
+    return { text: `${top.name} cost the most, about ${naira(top.amount)} each.${model.timed ? ` More payments are made ${parts[0]} than at any other time: ${share(parts[1], paid.length)} of them.` : ''}`, rows };
   }],
   ['What were my biggest days?', (model, v) => {
     const by = new Map();
